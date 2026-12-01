@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 自动寻路贪吃蛇</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: #101418; color: #e8ecf1;
+    display: flex; flex-direction: column; align-items: center;
+    min-height: 100vh; padding: 24px 12px 32px;
+  }
+  h1 { font-size: 22px; letter-spacing: 1px; margin-bottom: 4px; }
+  h1 span { color: #7ee787; }
+  .sub { color: #9aa7b4; font-size: 13px; margin-bottom: 16px; text-align: center; }
+  .stats {
+    display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; justify-content: center;
+  }
+  .stat {
+    background: #1a2129; border: 1px solid #2a333f; border-radius: 8px;
+    padding: 8px 16px; text-align: center; min-width: 92px;
+  }
+  .stat b { display: block; font-size: 20px; color: #7ee787; }
+  .stat span { font-size: 12px; color: #9aa7b4; }
+  #board {
+    background: #161d24; border: 2px solid #2a333f; border-radius: 10px;
+    display: block; max-width: 92vw; max-height: 62vh; touch-action: none;
+  }
+  .controls { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; justify-content: center; }
+  button {
+    background: #238636; color: #fff; border: none; border-radius: 8px;
+    padding: 9px 18px; font-size: 14px; cursor: pointer;
+  }
+  button.secondary { background: #2a333f; }
+  button:hover { filter: brightness(1.15); }
+  button.active { outline: 2px solid #7ee787; }
+  .speed { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; color: #9aa7b4; }
+  #status {
+    margin-top: 12px; font-size: 13px; color: #c9d4de; background: #1a2129;
+    border: 1px solid #2a333f; border-radius: 8px; padding: 8px 14px; max-width: 520px; text-align: center;
+  }
+  #status b { color: #7ee787; }
+  .hint { margin-top: 10px; font-size: 12px; color: #7a8794; text-align: center; line-height: 1.7; }
+</style>
+</head>
+<body>
+  <h1>AI 自动寻路<span>贪吃蛇</span></h1>
+  <p class="sub">广度优先搜索寻路 + 安全路径校验，AI 自己找豆子吃，也能切手动玩</p>
+
+  <div class="stats">
+    <div class="stat"><b id="score">0</b><span>分数</span></div>
+    <div class="stat"><b id="length">3</b><span>长度</span></div>
+    <div class="stat"><b id="best">0</b><span>最高分</span></div>
+  </div>
+
+  <canvas id="board" width="440" height="440"></canvas>
+
+  <div class="controls">
+    <button id="aiBtn" class="active">AI 自动玩：开</button>
+    <button id="pauseBtn" class="secondary">暂停</button>
+    <button id="restartBtn" class="secondary">重新开始</button>
+  </div>
+
+  <div class="speed">
+    <span>速度</span>
+    <input id="speed" type="range" min="4" max="20" value="10">
+    <span id="speedVal">10 格/秒</span>
+  </div>
+
+  <div id="status">AI 思考中……</div>
+  <p class="hint">手动模式：方向键 / WASD 移动，空格暂停<br>AI 模式：每步用 BFS 算出到食物的最短路，并校验走完后仍能追到尾巴，死路就先追尾保命</p>
+
+<script>
+/* 纯逻辑：不依赖 DOM，可单独抽出来做单元测试 */
+var COLS = 20, ROWS = 20;
+var DIRS = [
+  { x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }
+];
+
+function keyOf(p) { return p.x + ',' + p.y; }
+function inside(p) { return p.x >= 0 && p.x < COLS && p.y >= 0 && p.y < ROWS; }
+function equal(a, b) { return a.x === b.x && a.y === b.y; }
+
+/* BFS 最短路：返回从 start 到 goal 的方向序列（不含起点），无路返回 null */
+function bfs(start, goal, blocked) {
+  if (equal(start, goal)) return [];
+  var queue = [start];
+  var came = {};
+  came[keyOf(start)] = null;
+  var head = 0;
+  while (head < queue.length) {
+    var cur = queue[head++];
+    for (var i = 0; i < DIRS.length; i++) {
+      var nxt = { x: cur.x + DIRS[i].x, y: cur.y + DIRS[i].y };
+      var k = keyOf(nxt);
+      if (!inside(nxt) || came[k] !== undefined || blocked[k]) continue;
+      came[k] = cur;
+      if (equal(nxt, goal)) {
+        var path = [nxt], node = nxt;
+        while (!equal(node, start)) {
+          node = came[keyOf(node)];
+          if (!equal(node, start)) path.unshift(node);
+        }
+        return path;
+      }
+      queue.push(nxt);
+    }
+  }
+  return null;
+}
+
+/* 洪泛：从 start 出发在非 blocked 格子里能到达的格数 */
+function floodSize(start, blocked) {
+  if (blocked[keyOf(start)] || !inside(start)) return 0;
+  var seen = {}, queue = [start], n = 0;
+  seen[keyOf(start)] = true;
+  while (queue.length) {
+    var cur = queue.pop();
+    n++;
+    for (var i = 0; i < DIRS.length; i++) {
+      var nxt = { x: cur.x + DIRS[i].x, y: cur.y + DIRS[i].y };
+      var k = keyOf(nxt);
+      if (!inside(nxt) || seen[k] || blocked[k]) continue;
+      seen[k] = true;
+      queue.push(nxt);
+    }
+  }
+  return n;
+}
+
+/*
+ * AI 决策：输入当前蛇身（[0] 为头）和食物，返回下一步方向。
+ * 策略：1) BFS 到食物，若走完后仍能 BFS 到尾巴则安全，走最短路；
+ *       2) 否则追尾巴；3) 再否则选洪泛面积最大的安全格，拖时间等机会。
+ */
+function chooseDirection(snake, food) {
+  var head = snake[0];
+  var body = {};
+  for (var i = 0; i < snake.length - 1; i++) body[keyOf(snake[i])] = true;
+
+  function tryPath(target, bodySet) {
+    var path = bfs(head, target, bodySet);
+    if (!path || !path.length) return null;
+    var nextHead = path[0];
+    var dir = { x: nextHead.x - head.x, y: nextHead.y - head.y };
+    var willEat = equal(nextHead, food);
+    var newSnake = [nextHead].concat(willEat ? snake : snake.slice(0, -1));
+    var newBody = {};
+    for (var j = 0; j < newSnake.length - 1; j++) newBody[keyOf(newSnake[j])] = true;
+    var tail = newSnake[newSnake.length - 1];
+    var escape = bfs(nextHead, tail, newBody);
+    return escape ? dir : null;
+  }
+
+  var toFood = tryPath(food, body);
+  if (toFood) return { dir: toFood, reason: '最短路奔向食物' };
+
+  var tail = snake[snake.length - 1];
+  var toTail = tryPath(tail, body);
+  if (toTail) return { dir: toTail, reason: '去食物会困死，先追尾巴保命' };
+
+  var bestDir = null, bestArea = -1;
+  for (var d = 0; d < DIRS.length; d++) {
+    var nxt = { x: head.x + DIRS[d].x, y: head.y + DIRS[d].y };
+    if (!inside(nxt) || body[keyOf(nxt)]) continue;
+    var area = floodSize(nxt, body);
+    if (area > bestArea) { bestArea = area; bestDir = DIRS[d]; }
+  }
+  if (bestDir) return { dir: bestDir, reason: '无路可走，选活动空间最大的方向' };
+  return { dir: DIRS[0], reason: '已无安全格' };
+}
+
+/* 游戏状态与渲染 */
+var canvas = document.getElementById('board');
+var ctx = canvas.getContext('2d');
+var CELL = canvas.width / COLS;
+var snake, food, dir, score, best, aiOn, paused, over, timer;
+
+try { best = parseInt(localStorage.getItem('ai-snake-best') || '0', 10) || 0; }
+catch (e) { best = 0; }
+
+function reset() {
+  snake = [{ x: 10, y: 10 }, { x: 9, y: 10 }, { x: 8, y: 10 }];
+  dir = DIRS[0];
+  score = 0;
+  over = false;
+  paused = false;
+  spawnFood();
+  updateStats();
+  setStatus('AI 思考中……');
+  draw();
+}
+
+function spawnFood() {
+  var occupied = {};
+  snake.forEach(function (p) { occupied[keyOf(p)] = true; });
+  var free = [];
+  for (var x = 0; x < COLS; x++)
+    for (var y = 0; y < ROWS; y++)
+      if (!occupied[keyOf({ x: x, y: y })]) free.push({ x: x, y: y });
+  food = free.length ? free[Math.floor(Math.random() * free.length)] : null;
+}
+
+function step() {
+  if (paused || over) return;
+  if (aiOn) {
+    var choice = chooseDirection(snake, food);
+    dir = choice.dir;
+    setStatus('AI：<b>' + choice.reason + '</b>');
+  }
+  var head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+  var body = {};
+  snake.forEach(function (p) { body[keyOf(p)] = true; });
+  if (!inside(head) || body[keyOf(head)]) { gameOver(); return; }
+  var eats = food && equal(head, food);
+  snake.unshift(head);
+  if (eats) {
+    score += 10;
+    if (score > best) {
+      best = score;
+      try { localStorage.setItem('ai-snake-best', String(best)); } catch (e) {}
+    }
+    spawnFood();
+    if (!food) { gameOver(true); return; }
+  } else {
+    snake.pop();
+  }
+  updateStats();
+  draw();
+}
+
+function gameOver(win) {
+  over = true;
+  clearInterval(timer);
+  timer = null;
+  draw();
+  setStatus(win ? '蛇身占满全场，<b>通关！</b>得分 ' + score : '撞上了，<b>游戏结束</b>，得分 ' + score + '，点“重新开始”再来一局');
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#161d24';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = '#1f2833';
+  ctx.lineWidth = 1;
+  for (var i = 1; i < COLS; i++) {
+    ctx.beginPath(); ctx.moveTo(i * CELL, 0); ctx.lineTo(i * CELL, canvas.height); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i * CELL); ctx.lineTo(canvas.width, i * CELL); ctx.stroke();
+  }
+  if (food) {
+    ctx.fillStyle = '#f85149';
+    ctx.beginPath();
+    ctx.arc((food.x + 0.5) * CELL, (food.y + 0.5) * CELL, CELL * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  snake.forEach(function (p, idx) {
+    ctx.fillStyle = idx === 0 ? '#7ee787' : '#3fb950';
+    var pad = idx === 0 ? 1.5 : 2.5;
+    ctx.beginPath();
+    ctx.roundRect(p.x * CELL + pad, p.y * CELL + pad, CELL - pad * 2, CELL - pad * 2, 5);
+    ctx.fill();
+  });
+  if (over) {
+    ctx.fillStyle = 'rgba(16,20,24,0.72)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#e8ecf1';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('游戏结束', canvas.width / 2, canvas.height / 2 - 6);
+    ctx.font = '15px sans-serif';
+    ctx.fillStyle = '#9aa7b4';
+    ctx.fillText('得分 ' + score, canvas.width / 2, canvas.height / 2 + 22);
+  }
+}
+
+function updateStats() {
+  document.getElementById('score').textContent = score;
+  document.getElementById('length').textContent = snake.length;
+  document.getElementById('best').textContent = best;
+}
+
+function setStatus(html) { document.getElementById('status').innerHTML = html; }
+
+function startLoop() {
+  if (timer) clearInterval(timer);
+  var speed = parseInt(document.getElementById('speed').value, 10);
+  timer = setInterval(step, Math.round(1000 / speed));
+}
+
+document.getElementById('aiBtn').addEventListener('click', function () {
+  aiOn = !aiOn;
+  this.textContent = 'AI 自动玩：' + (aiOn ? '开' : '关');
+  this.classList.toggle('active', aiOn);
+  setStatus(aiOn ? 'AI 接管，每步自动寻路' : '手动模式：方向键 / WASD 移动');
+});
+document.getElementById('pauseBtn').addEventListener('click', function () {
+  if (over) return;
+  paused = !paused;
+  this.textContent = paused ? '继续' : '暂停';
+  setStatus(paused ? '已暂停' : '继续……');
+});
+document.getElementById('restartBtn').addEventListener('click', function () {
+  reset();
+  startLoop();
+  document.getElementById('pauseBtn').textContent = '暂停';
+});
+document.getElementById('speed').addEventListener('input', function () {
+  document.getElementById('speedVal').textContent = this.value + ' 格/秒';
+  if (!over) startLoop();
+});
+document.addEventListener('keydown', function (e) {
+  var map = {
+    ArrowUp: DIRS[3], KeyW: DIRS[3], ArrowDown: DIRS[2], KeyS: DIRS[2],
+    ArrowLeft: DIRS[1], KeyA: DIRS[1], ArrowRight: DIRS[0], KeyD: DIRS[0]
+  };
+  if (e.code === 'Space') {
+    e.preventDefault();
+    document.getElementById('pauseBtn').click();
+    return;
+  }
+  var next = map[e.code];
+  if (!next) return;
+  e.preventDefault();
+  if (aiOn) document.getElementById('aiBtn').click();
+  if (next.x === -dir.x && next.y === -dir.y) return;
+  dir = next;
+});
+
+var touchStart = null;
+canvas.addEventListener('touchstart', function (e) {
+  touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  e.preventDefault();
+}, { passive: false });
+canvas.addEventListener('touchend', function (e) {
+  if (!touchStart) return;
+  var dx = e.changedTouches[0].clientX - touchStart.x;
+  var dy = e.changedTouches[0].clientY - touchStart.y;
+  var next = Math.abs(dx) > Math.abs(dy)
+    ? (dx > 0 ? DIRS[0] : DIRS[1])
+    : (dy > 0 ? DIRS[2] : DIRS[3]);
+  if (aiOn) document.getElementById('aiBtn').click();
+  if (!(next.x === -dir.x && next.y === -dir.y)) dir = next;
+  touchStart = null;
+  e.preventDefault();
+}, { passive: false });
+
+aiOn = true;
+reset();
+startLoop();
+</script>
+</body>
+</html>
